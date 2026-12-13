@@ -9,6 +9,8 @@
 #include <chrono>
 #include <cstdint>
 #include <ctime>
+#include <cwchar>
+#include <filesystem>
 #include <fstream>
 #include <string>
 #include <thread>
@@ -18,6 +20,8 @@
 #pragma comment(lib, "comdlg32.lib")
 
 namespace {
+
+namespace fs = std::filesystem;
 
 constexpr int IDC_EXE_EDIT = 101;
 constexpr int IDC_BROWSE   = 102;
@@ -88,16 +92,11 @@ const UiStrings& getStrings(const std::wstring& lang) {
     return (lang == L"vi") ? STR_VI : STR_EN;
 }
 
-std::wstring getExeDir() {
+fs::path getConfigPath() {
     wchar_t buf[MAX_PATH] = {0};
     GetModuleFileNameW(nullptr, buf, MAX_PATH);
-    std::wstring path(buf);
-    size_t pos = path.find_last_of(L"\\/");
-    return (pos == std::wstring::npos) ? L"." : path.substr(0, pos);
-}
-
-std::wstring getConfigPath() {
-    return getExeDir() + L"\\timeshift_cfg.ini";
+    fs::path p(buf);
+    return p.parent_path() / L"timeshift_cfg.ini";
 }
 
 std::wstring trimW(const std::wstring& s) {
