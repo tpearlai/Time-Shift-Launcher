@@ -70,7 +70,7 @@ struct UiStrings {
 
 constexpr UiStrings STR_EN = {
     L"Game File (.exe)", L"Browse", L"Target Date (DD / MM / YYYY)",
-    L"Extra Process (optional, e.g. GTA5.exe)", L"Start", L"Ready",
+    L"Extra Process (e.g. GTA5.exe)", L"Start", L"Ready",
     L"Run as Administrator required", L"Shifting date...", L"Game running...",
     L"Restoring clock...", L"Restored real time (NTP)", L"Restored real time",
     L"Failed to restore time", L"Select a valid .exe file", L"Invalid date",
@@ -80,7 +80,7 @@ constexpr UiStrings STR_EN = {
 
 constexpr UiStrings STR_VI = {
     L"File game (.exe)", L"Chon", L"Ngay / Thang / Nam lui ve",
-    L"Tien trinh phu (tuy chon, vd: GTA5.exe)", L"Start", L"San sang",
+    L"Tien trinh phu (vd: GTA5.exe)", L"Start", L"San sang",
     L"Can chay bang quyen Administrator", L"Dang doi ngay gio...", L"Dang chay game...",
     L"Dang tra lai gio thuc...", L"Da tra ve gio thuc (NTP)", L"Da tra ve gio thuc",
     L"Khong tra duoc gio", L"Chua chon file .exe hop le", L"Ngay thang nam khong hop le",
@@ -134,24 +134,31 @@ void saveConfig(const AppConfig& cfg) {
     out << L"scan_2s=" << (cfg.scan2s ? L"1" : L"0") << L"\n";
 }
 
-void enableSystemTimePrivilege() {
+bool enableSystemTimePrivilege() {
     HANDLE hToken = nullptr;
     if (!OpenProcessToken(GetCurrentProcess(), TOKEN_ADJUST_PRIVILEGES | TOKEN_QUERY, &hToken)) {
-        return;
+        return false;
     }
     LUID luid{};
+    BOOL ok = FALSE;
     if (LookupPrivilegeValueW(nullptr, SE_SYSTEMTIME_NAME, &luid)) {
         TOKEN_PRIVILEGES tp{};
         tp.PrivilegeCount = 1;
         tp.Privileges[0].Luid = luid;
         tp.Privileges[0].Attributes = SE_PRIVILEGE_ENABLED;
-        AdjustTokenPrivileges(hToken, FALSE, &tp, sizeof(tp), nullptr, nullptr);
+        ok = AdjustTokenPrivileges(hToken, FALSE, &tp, sizeof(tp), nullptr, nullptr);
+        if (ok && GetLastError() == ERROR_NOT_ALL_ASSIGNED) {
+            ok = FALSE;
+        }
     }
     CloseHandle(hToken);
+    return ok != FALSE;
 }
 
 bool setUtcSystemTime(const SYSTEMTIME& stUtc) {
-    enableSystemTimePrivilege();
+    if (!enableSystemTimePrivilege()) {
+        return false;
+    }
     SYSTEMTIME copy1 = stUtc;
     SYSTEMTIME copy2 = stUtc;
     BOOL ok1 = SetSystemTime(&copy1);
@@ -168,6 +175,41 @@ int daysInMonth(int y, int m) {
     if (m < 1 || m > 12) return 0;
     if (m == 2 && isLeapYear(y)) return 29;
     return days[m - 1];
+}
+
+uint64_t systemTimeTo100ns(const SYSTEMTIME& st) {
+    FILETIME ft{};
+    SystemTimeToFileTime(&st, &ft);
+    ULARGE_INTEGER u{};
+    u.LowPart = ft.dwLowDateTime;
+    u.HighPart = ft.dwHighDateTime;
+    return u.QuadPart;
+}
+
+SYSTEMTIME ns100ToSystemTime(uint64_t ns) {
+    ULARGE_INTEGER u{};
+    u.QuadPart = ns;
+    FILETIME ft{};
+    ft.dwLowDateTime = u.LowPart;
+    ft.dwHighDateTime = u.HighPart;
+    SYSTEMTIME st{};
+    FileTimeToSystemTime(&ft, &st);
+    return st;
+}
+
+SYSTEMTIME localToUtcSystemTime(const SYSTEMTIME& stLocal) {
+    TIME_ZONE_INFORMATION tzi{};
+    DWORD tzId = GetTimeZoneInformation(&tzi);
+    LONG biasMin = tzi.Bias;
+    if (tzId == TIME_ZONE_ID_DAYLIGHT) {
+        biasMin += tzi.DaylightBias;
+    } else if (tzId == TIME_ZONE_ID_STANDARD) {
+        biasMin += tzi.StandardBias;
+    }
+    uint64_t local100ns = systemTimeTo100ns(stLocal);
+    int64_t utc100ns = static_cast<int64_t>(local100ns) + static_cast<int64_t>(biasMin) * 60LL * 10000000LL;
+    if (utc100ns < 0) utc100ns = 0;
+    return ns100ToSystemTime(static_cast<uint64_t>(utc100ns));
 }
 
 bool queryNtpUtc(SYSTEMTIME& outUtc) {
@@ -225,26 +267,6 @@ bool queryNtpUtc(SYSTEMTIME& outUtc) {
 
     WSACleanup();
     return ok;
-}
-
-uint64_t systemTimeTo100ns(const SYSTEMTIME& st) {
-    FILETIME ft{};
-    SystemTimeToFileTime(&st, &ft);
-    ULARGE_INTEGER u{};
-    u.LowPart = ft.dwLowDateTime;
-    u.HighPart = ft.dwHighDateTime;
-    return u.QuadPart;
-}
-
-SYSTEMTIME ns100ToSystemTime(uint64_t ns) {
-    ULARGE_INTEGER u{};
-    u.QuadPart = ns;
-    FILETIME ft{};
-    ft.dwLowDateTime = u.LowPart;
-    ft.dwHighDateTime = u.HighPart;
-    SYSTEMTIME st{};
-    FileTimeToSystemTime(&ft, &st);
-    return st;
 }
 
 bool isProcAliveByName(const std::wstring& procName) {
@@ -410,8 +432,7 @@ void runSessionThread(HWND hwnd, AppState* st, std::wstring exePath, int day, in
     targetLocal.wMonth = static_cast<WORD>(month);
     targetLocal.wDay = static_cast<WORD>(day);
 
-    SYSTEMTIME targetUtc{};
-    TzSpecificLocalTimeToSystemTime(nullptr, &targetLocal, &targetUtc);
+    SYSTEMTIME targetUtc = localToUtcSystemTime(targetLocal);
 
     postStatus(hwnd, s.shifting);
     if (!setUtcSystemTime(targetUtc)) {
